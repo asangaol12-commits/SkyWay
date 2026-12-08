@@ -112,7 +112,11 @@ class SkyWayRoomController(
     private var lastSentAudioLevel = -1f
     private val audioLevelAggregationJob = scope.launch {
         while (isActive) {
-            val level = audioLevelMap.values.maxOrNull() ?: 0f
+            val remoteLevel = audioLevelMap.values.maxOrNull() ?: 0f
+            val localLevel = localAudioStream?.let { stream ->
+                runCatching { stream.getAudioLevel().toFloat().coerceIn(0f, 1f) }.getOrDefault(0f)
+            } ?: 0f
+            val level = maxOf(remoteLevel, localLevel)
             if (level != lastSentAudioLevel) {
                 lastSentAudioLevel = level
                 audioLevelChannel.trySend(level)
@@ -493,6 +497,7 @@ class SkyWayRoomController(
                 }
                 runCatching { AudioSource.stop() }
                     .onFailure { Log.e(TAG, "[SKYWAY] AudioSource.stop failed: ${it.message}") }
+                audioLevelChannel.trySend(0f)
             }
         }
     }
