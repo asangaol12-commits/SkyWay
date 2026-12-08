@@ -1,0 +1,24 @@
+{
+  "rules": {
+    "chat": {
+      "$roomId": {
+        "messages": {
+          ".read": "auth != null",
+          "$messageId": {
+            ".write": "auth != null && ((newData.exists() && newData.child('senderId').val() == auth.uid && (!data.exists() || data.child('senderId').val() == auth.uid)) || (!newData.exists() && data.exists() && data.child('senderId').val() == auth.uid))",
+            ".validate": "newData.exists() && newData.child('senderId').val() == (data.exists() ? data.child('senderId').val() : auth.uid)"
+          }
+        }
+      }
+    },
+    "users": {
+      "$uid": {
+        ".read": "auth != null",
+        "$field": {
+          ".write": "auth != null && auth.uid == $uid",
+          ".validate": "!newData.exists() || $field != 'photoUrl' || (newData.isString() && newData.val().length < 500)"
+        }
+      }
+    }
+  }
+}
