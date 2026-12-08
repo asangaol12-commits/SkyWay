@@ -150,7 +150,7 @@ class SkyWayManager(
                     
                             if (isPttHeld) {
                                 roomController.setLocalPublicationEnabled(true)
-                                audioCaptureManager.startMicAudioRecording()
+                                listener.onVisualizerActive(true)
                             } else if (receivingIntentActive) {
                                 listener.onVisualizerActive(true)
                             }
@@ -227,10 +227,10 @@ class SkyWayManager(
                             return@withLock
                         }
                         roomController.setLocalPublicationEnabled(true)
-                        audioCaptureManager.startMicAudioRecording()
+                        listener.onVisualizerActive(true)
                     } else {
-                        audioCaptureManager.stopAudioRecording()
                         roomController.setLocalPublicationEnabled(false)
+                        audioCaptureManager.stopAudioRecording()
                         if (!receivingIntentActive) {
                             listener.onVisualizerActive(false)
                             scheduleIdleRelease()
@@ -343,7 +343,9 @@ class SkyWayManager(
             audioFocusController.cleanup()
             // SkyWayContext.dispose() // Dinonaktifkan untuk mencegah pemutusan koneksi global
         }
-    
+
+        WalkieAudioService.stop(appContext)
+
         scope.coroutineContext.cancelChildren()
         scope.cancel()
     }

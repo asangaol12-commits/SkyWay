@@ -172,8 +172,9 @@ fun WalkieScreen(
             // Audio Visualizer
             Spacer(modifier = Modifier.height(6.dp))
             Box(modifier = Modifier.height(40.dp)) {
+                val emptyWave = remember { ByteArray(0) }
                 if (uiState.isVisualizerActive) {
-                    val activeWaveform = if (uiState.status == SkyWayManager.ConnectionStatus.TRANSMITTING) waveform else ByteArray(0)
+                    val activeWaveform = if (uiState.status == SkyWayManager.ConnectionStatus.TRANSMITTING) waveform else emptyWave
                     AudioVisualizer(waveform = activeWaveform, audioLevel = audioLevel)
                 } else {
                     Spacer(modifier = Modifier.fillMaxSize())

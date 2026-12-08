@@ -189,7 +189,7 @@ class SkyWayRoomController(
                         return@withLock
                     }
 
-                    publishLocalAudioStream(member)
+                    // Audio stream dipublish on-demand saat PTT ditekan agar AudioRecordJava tidak menyala saat standby
                     if (!isActive || currentGen != joinGeneration) return@withLock
 
                     room.onStreamPublishedHandler = { pub ->
@@ -263,7 +263,10 @@ class SkyWayRoomController(
             val pub = member.publish(audioStream)
             pub
         }
-        withContext(Dispatchers.IO) { runCatching { localPublication?.disable() } }
+        withContext(Dispatchers.IO) {
+            runCatching { localPublication?.disable() }
+            runCatching { AudioSource.stop() }
+        }
         return localPublication
     }
 
@@ -460,15 +463,36 @@ class SkyWayRoomController(
     }
 
     suspend fun setLocalPublicationEnabled(enabled: Boolean) {
-        withContext(Dispatchers.IO) {
-            runCatching {
-                if (enabled) {
-                    AudioSource.start()
-                    localPublication?.enable()
+        withContext(Dispatchers.IO + NonCancellable) {
+            val member = localMember ?: return@withContext
+            if (enabled) {
+                if (localPublication == null) {
+                    runCatching {
+                        AudioSource.start()
+                        val stream = AudioSource.createStream()
+                        localAudioStream = stream
+                        localPublication = member.publish(stream)
+                    }.onFailure {
+                        Log.e(TAG, "[SKYWAY] On-demand publish failed: ${it.message}")
+                        runCatching { AudioSource.stop() }
+                        localAudioStream = null
+                        localPublication = null
+                    }
                 } else {
-                    localPublication?.disable()
-                    AudioSource.stop()
+                    runCatching { AudioSource.start() }
+                    runCatching { localPublication?.enable() }
                 }
+            } else {
+                val pub = localPublication
+                localPublication = null
+                localAudioStream = null
+                if (pub != null) {
+                    runCatching { pub.disable() }
+                    runCatching { member.unpublish(pub) }
+                        .onFailure { Log.e(TAG, "[SKYWAY] Unpublish failed: ${it.message}") }
+                }
+                runCatching { AudioSource.stop() }
+                    .onFailure { Log.e(TAG, "[SKYWAY] AudioSource.stop failed: ${it.message}") }
             }
         }
     }

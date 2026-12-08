@@ -20,9 +20,25 @@ class WalkieAudioService : Service() {
     companion object {
         private const val CHANNEL_ID = "walkie_session"
         private const val NOTIFICATION_ID = 4101
+
+        fun stop(context: android.content.Context) {
+            runCatching {
+                context.stopService(Intent(context, WalkieAudioService::class.java))
+            }
+        }
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onDestroy() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+        } else {
+            @Suppress("DEPRECATION")
+            stopForeground(true)
+        }
+        super.onDestroy()
+    }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         createChannel()

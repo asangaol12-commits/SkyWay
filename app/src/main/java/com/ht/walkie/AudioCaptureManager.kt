@@ -140,8 +140,7 @@ class AudioCaptureManager(
 
                         val dgcState = DgcState()
                         val shortBuffer = ShortArray(MIC_BUFFER_SIZE_SAMPLES)
-                        val bufferPool = arrayOf(ByteArray(WAVE_BUFFER_SIZE), ByteArray(WAVE_BUFFER_SIZE))
-                        var bufferIndex = 0
+                        val waveBuffer = ByteArray(WAVE_BUFFER_SIZE)
                         var lastEmitTime = 0L
                         var consecutiveZeroReads = 0
 
@@ -150,35 +149,35 @@ class AudioCaptureManager(
                             try {
                                 while (isActive && record.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
                                     val readSamples = record.read(shortBuffer, 0, shortBuffer.size)
-                                    if (readSamples > 0) {
-                                        var isZeroSample = true
-                                        for (i in 0 until readSamples) {
-                                            if (shortBuffer[i] != 0.toShort()) {
-                                                isZeroSample = false
-                                                break
-                                            }
-                                        }
+                                    if (readSamples <= 0) {
+                                        Log.w(TAG, "[AudioRecord] Read stopped or contended (code=$readSamples)")
+                                        break
+                                    }
 
-                                        if (isZeroSample) {
-                                            consecutiveZeroReads++
-                                            if (consecutiveZeroReads > MAX_ZERO_READS) {
-                                                waveformChannel.trySend(zeroWaveform)
-                                                delay(20)
-                                                continue
-                                            }
-                                        } else {
-                                            consecutiveZeroReads = 0
+                                    var isZeroSample = true
+                                    for (i in 0 until readSamples) {
+                                        if (shortBuffer[i] != 0.toShort()) {
+                                            isZeroSample = false
+                                            break
                                         }
+                                    }
 
-                                        val activeBuffer = bufferPool[bufferIndex]
-                                        applyDgcAndSmoothing(shortBuffer, readSamples, activeBuffer, dgcState)
-                                        val currentTime = System.currentTimeMillis()
-                                        if (currentTime - lastEmitTime >= WAVEFORM_EMIT_INTERVAL_MS) {
-                                            lastEmitTime = currentTime
-                                            val bufferCopy = activeBuffer.clone()
-                                            waveformChannel.trySend(bufferCopy)
+                                    if (isZeroSample) {
+                                        consecutiveZeroReads++
+                                        if (consecutiveZeroReads > MAX_ZERO_READS) {
+                                            waveformChannel.trySend(zeroWaveform)
+                                            delay(30)
+                                            continue
                                         }
-                                        bufferIndex = (bufferIndex + 1) % 2
+                                    } else {
+                                        consecutiveZeroReads = 0
+                                    }
+
+                                    val currentTime = System.currentTimeMillis()
+                                    if (currentTime - lastEmitTime >= WAVEFORM_EMIT_INTERVAL_MS) {
+                                        lastEmitTime = currentTime
+                                        applyDgcAndSmoothing(shortBuffer, readSamples, waveBuffer, dgcState)
+                                        waveformChannel.trySend(waveBuffer.copyOf())
                                     }
                                 }
                             } catch (e: CancellationException) {
@@ -187,15 +186,12 @@ class AudioCaptureManager(
                                 Log.e(TAG, "[AudioRecord] Recording loop failed", e)
                                 FirebaseCrashlytics.getInstance().recordException(e)
                                 listener.onError(AppStrings.ERROR_AUDIO_CAPTURE_FAILED)
-                                startSyntheticVisualizerLoop()
                             } finally {
                                 withContext(NonCancellable) {
                                     try {
                                         if (record.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
                                             record.stop()
                                         }
-                                        // Keep record alive untuk reuse — PTT down next time instant
-                                        Unit
                                     } catch (e: Exception) {
                                         Log.e(TAG, "[AudioRecord] Stop failed: ${e.message}")
                                         if (e !is CancellationException) {

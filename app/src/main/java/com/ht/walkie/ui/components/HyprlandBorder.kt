@@ -46,15 +46,7 @@ private class HyprlandBorderNode(
 
     override fun onAttach() {
         super.onAttach()
-        animationJob = coroutineScope.launch {
-            colorAnimatable.animateTo(
-                targetValue = CyberGreen,
-                animationSpec = infiniteRepeatable(
-                    animation = tween(durationMillis = 3000, easing = LinearEasing),
-                    repeatMode = RepeatMode.Reverse
-                )
-            )
-        }
+        // Border statis saat standby agar RenderThread & Main Thread tidak menyedot ~80% CPU di 60-120 FPS
     }
     
     override fun onDetach() {
