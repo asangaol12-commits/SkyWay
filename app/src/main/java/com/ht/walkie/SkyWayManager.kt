@@ -251,6 +251,25 @@ class SkyWayManager(
                 }
             }
         }
+
+        tokenRepository.setContextLifecycleHandlers(
+            onReconnectStart = {
+                if (!isCleanedUp && !isManuallyLeft) {
+                    roomController.onSdkReconnectStarted()
+                }
+            },
+            onReconnectSuccess = {
+                if (!isCleanedUp && !isManuallyLeft) {
+                    roomController.onSdkReconnectSucceeded()
+                }
+            },
+            onFatalError = { reason ->
+                if (!isCleanedUp && !isManuallyLeft) {
+                    Log.w(TAG, "Forwarding SkyWayContext fatal error to roomController: $reason")
+                    roomController.onContextFatalError()
+                }
+            }
+        )
     }
 
     override val isSkyWayInitialized: Boolean
@@ -268,6 +287,12 @@ class SkyWayManager(
             } else {
                 listener.onStatusChanged(ConnectionStatus.ERROR, AppStrings.ERROR_FETCH_TOKEN)
             }
+        }
+    }
+
+    override fun notifyNetworkAvailable() {
+        if (!isCleanedUp) {
+            roomController.onNetworkAvailable()
         }
     }
 

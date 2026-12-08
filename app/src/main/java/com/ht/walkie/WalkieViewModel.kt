@@ -280,37 +280,52 @@ class WalkieViewModel(application: Application) : AndroidViewModel(application),
 
     private val connectivityManager = application.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
     
+    private var networkDebounceJob: Job? = null
+
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
-        @Volatile private var isNetworkLost = false
+        @Volatile private var hadValidatedNetwork = true
+        @Volatile private var lastActiveNetId: Int? = null
 
         override fun onLost(network: Network) {
             super.onLost(network)
             viewModelScope.launch {
-                isNetworkLost = true
-                _uiState.update {
-                    it.copy(
-                        status = SkyWayManager.ConnectionStatus.DISCONNECTED,
-                        statusDetail = AppStrings.ERROR_NO_INTERNET
-                    )
+                val activeNet = connectivityManager.activeNetwork
+                val activeCaps = connectivityManager.getNetworkCapabilities(activeNet)
+                val stillValidated = activeCaps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
+
+                if (!stillValidated) {
+                    hadValidatedNetwork = false
+                    lastActiveNetId = null
+                    networkDebounceJob?.cancel()
+                    _uiState.update {
+                        it.copy(
+                            status = SkyWayManager.ConnectionStatus.DISCONNECTED,
+                            statusDetail = AppStrings.ERROR_NO_INTERNET
+                        )
+                    }
+                    resetPttLock()
                 }
-                resetPttLock()
             }
         }
 
-        override fun onAvailable(network: Network) {
-            super.onAvailable(network)
-            viewModelScope.launch {
-                if (isNetworkLost) {
-                    isNetworkLost = false
+        override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+            super.onCapabilitiesChanged(network, networkCapabilities)
+            val isValidated = networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+            val netId = network.hashCode()
+
+            if (isValidated && (!hadValidatedNetwork || lastActiveNetId != netId)) {
+                hadValidatedNetwork = true
+                lastActiveNetId = netId
+                networkDebounceJob?.cancel()
+                networkDebounceJob = viewModelScope.launch {
+                    delay(600L) // Tunggu routing & DNS stabil saat transisi Wi-Fi <-> Seluler
                     if (savedUserId.isNotEmpty()) {
-                        val currentStatus = _uiState.value.status
-                        if (currentStatus == SkyWayManager.ConnectionStatus.RECONNECTING) {
-                            return@launch
-                        }
+                        Log.i(TAG, "Validated network ready (netId=$netId) -> triggering reconnect check")
                         if (!voiceDataSource.isSkyWayInitialized) {
                             initSkyWay()
                         } else {
-                            joinRoom(savedRoomId)
+                            voiceDataSource.notifyNetworkAvailable()
                         }
                     }
                 }
@@ -483,6 +498,7 @@ class WalkieViewModel(application: Application) : AndroidViewModel(application),
         if (voiceDataSource.isSkyWayInitialized) {
             val currentStatus = _uiState.value.status
             if (currentStatus == SkyWayManager.ConnectionStatus.CONNECTING ||
+                currentStatus == SkyWayManager.ConnectionStatus.RECONNECTING ||
                 currentStatus == SkyWayManager.ConnectionStatus.CONNECTED ||
                 currentStatus == SkyWayManager.ConnectionStatus.TRANSMITTING ||
                 currentStatus == SkyWayManager.ConnectionStatus.RECEIVING
@@ -754,6 +770,7 @@ class WalkieViewModel(application: Application) : AndroidViewModel(application),
     }
 
     override fun onCleared() {
+        networkDebounceJob?.cancel()
         pingMonitoringJob?.cancel()
         tokenProactiveRefreshJob?.cancel()
         stopChatListener()

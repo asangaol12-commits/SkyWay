@@ -10,6 +10,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -49,7 +50,17 @@ class SkyWayTokenRepository(
 
     private var lastRoomId: String? = null
 
-    suspend fun fetchAndApplyRoomScopedToken(roomId: String): Boolean = tokenMutex.withLock {
+    suspend fun resetSkyWayContext() = tokenMutex.withLock {
+        withContext(Dispatchers.IO) {
+            runCatching { SkyWayContext.dispose() }
+        }
+        isSkyWaySetup = false
+    }
+
+    suspend fun fetchAndApplyRoomScopedToken(
+        roomId: String,
+        forceResetContext: Boolean = false
+    ): Boolean = tokenMutex.withLock {
         var idToken = idTokenProvider(false)
         var fetchResult = idToken?.let { withContext(Dispatchers.IO) { fetchSkyWayTokenFromWorker(it, roomId) } }
 
@@ -63,12 +74,23 @@ class SkyWayTokenRepository(
         resolvedPeerName = fetchResult.peerName
         lastRoomId = roomId
 
-        if (!isSkyWaySetup) {
+        if (forceResetContext) {
+            withContext(Dispatchers.IO) {
+                withTimeoutOrNull(3000L) {
+                    runCatching { SkyWayContext.dispose() }
+                }
+            }
+            isSkyWaySetup = false
+        }
+
+        if (!isSkyWaySetup || !SkyWayContext.isSetup) {
             val setupSuccess = withContext(Dispatchers.IO) { SkyWayContext.setup(context, fetchResult.token) }
             isSkyWaySetup = setupSuccess && SkyWayContext.isSetup
             isSkyWaySetup
         } else {
-            SkyWayContext.updateAuthToken(fetchResult.token)
+            withContext(Dispatchers.IO) {
+                SkyWayContext.updateAuthToken(fetchResult.token)
+            }
             true
         }
     }
@@ -99,6 +121,27 @@ class SkyWayTokenRepository(
 
     fun setTokenRefreshHandler(handler: () -> Unit) {
         SkyWayContext.onTokenRefreshingNeededHandler = handler
+    }
+
+    fun setContextLifecycleHandlers(
+        onReconnectStart: () -> Unit,
+        onReconnectSuccess: () -> Unit,
+        onFatalError: (String) -> Unit
+    ) {
+        SkyWayContext.onReconnectStartHandler = {
+            Log.i(TAG, "SkyWayContext.onReconnectStartHandler triggered")
+            onReconnectStart()
+        }
+        SkyWayContext.onReconnectSuccessHandler = {
+            Log.i(TAG, "SkyWayContext.onReconnectSuccessHandler triggered")
+            onReconnectSuccess()
+        }
+        SkyWayContext.onErrorHandler = { error ->
+            val msg = error.toString()
+            Log.e(TAG, "SkyWayContext.onErrorHandler triggered: $msg")
+            isSkyWaySetup = false
+            onFatalError(msg)
+        }
     }
 
     private fun fetchSkyWayTokenFromWorker(idToken: String, roomId: String): WorkerTokenResult? {

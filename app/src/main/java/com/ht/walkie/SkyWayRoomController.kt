@@ -2,6 +2,7 @@ package com.ht.walkie
 
 import android.util.Log
 import com.google.firebase.crashlytics.FirebaseCrashlytics
+import com.ntt.skyway.core.SkyWayContext
 import com.ntt.skyway.core.channel.Publication
 import com.ntt.skyway.core.content.local.LocalAudioStream
 import com.ntt.skyway.core.content.local.source.AudioSource
@@ -66,6 +67,10 @@ class SkyWayRoomController(
     private val remoteSubscriptions = CopyOnWriteArrayList<RoomSubscription>()
     private var roomJob: Job? = null
     private var reconnectJob: Job? = null
+    private var sdkRecoveryWatchdogJob: Job? = null
+    @Volatile private var pendingContextReset = false
+    @Volatile private var isSdkInternalReconnecting = false
+    @Volatile private var lastSdkReconnectSuccessMs = 0L
 
     @Volatile private var currentRoom: SFURoom? = null
     @Volatile private var localMember: LocalSFURoomMember? = null
@@ -135,34 +140,44 @@ class SkyWayRoomController(
     }
 
     fun joinRoom(roomId: String, nickname: String, photoUrl: String) {
-        this.lastRoomId = roomId
-        this.lastNickname = nickname
-        this.lastPhotoUrl = photoUrl
-        isManuallyLeft = false
-        retryCount = 0
-        reconnectJob?.cancel()
-        reconnectJob = null
-        executeJoinRoom(roomId, nickname, photoUrl)
+        scope.launch {
+            reconnectMutex.withLock {
+                lastRoomId = roomId
+                lastNickname = nickname
+                lastPhotoUrl = photoUrl
+                isManuallyLeft = false
+                retryCount = 0
+                reconnectJob?.cancel()
+                reconnectJob = null
+                sdkRecoveryWatchdogJob?.cancel()
+                sdkRecoveryWatchdogJob = null
+                executeJoinRoom(roomId, nickname, photoUrl)
+            }
+        }
     }
 
     private fun executeJoinRoom(roomId: String, nickname: String, photoUrl: String) {
-        roomJob?.cancel()
         val currentGen = ++joinGeneration
+        roomJob?.cancel()
         roomJob = scope.launch {
             roomMutex.withLock {
+                val skipNet = pendingContextReset || !SkyWayContext.isSetup
                 try {
-                    leaveRoomInternal(isManual = true)
-                    delay(200)
+                    leaveRoomInternal(isManual = false, skipNetworkCalls = skipNet)
+                    delay(100)
                 } catch (e: Exception) {
                     if (e is CancellationException) throw e
                     Log.e(TAG, "[SKYWAY] Exception while clearing room: ${e.message}")
                     FirebaseCrashlytics.getInstance().recordException(e)
                 }
-                isManuallyLeft = false
-                if (!isActive || currentGen != joinGeneration) return@withLock
+                if (isManuallyLeft || !isActive || currentGen != joinGeneration) return@withLock
 
+                val shouldResetContext = pendingContextReset
                 listener.onStatusChanged(SkyWayManager.ConnectionStatus.CONNECTING, AppStrings.STATUS_CONNECTING)
-                val room = setupRoomWithToken(roomId)
+                val room = setupRoomWithToken(roomId, forceResetContext = shouldResetContext)
+                if (room != null && shouldResetContext) {
+                    pendingContextReset = false
+                }
                 if (!isActive || currentGen != joinGeneration) return@withLock
                 if (room == null) {
                     return@withLock
@@ -193,6 +208,15 @@ class SkyWayRoomController(
                         return@withLock
                     }
 
+                    member.onLeftHandler = {
+                        if (!isManuallyLeft && currentGen == joinGeneration) {
+                            Log.w(TAG, "[SKYWAY] Local member kicked/left by server (keepalive timeout) -> scheduling rejoin")
+                            isSdkInternalReconnecting = false
+                            pendingContextReset = false
+                            triggerAutoReconnect(immediateFirstAttempt = true)
+                        }
+                    }
+
                     // Audio stream dipublish on-demand saat PTT ditekan agar AudioRecordJava tidak menyala saat standby
                     if (!isActive || currentGen != joinGeneration) return@withLock
 
@@ -210,6 +234,8 @@ class SkyWayRoomController(
 
                     if (isActive && currentGen == joinGeneration) {
                         retryCount = 0
+                        sdkRecoveryWatchdogJob?.cancel()
+                        sdkRecoveryWatchdogJob = null
                         listener.onRoomJoined(roomId)
                         updateMemberList()
                         listener.onStatusChanged(SkyWayManager.ConnectionStatus.CONNECTED, "")
@@ -225,8 +251,14 @@ class SkyWayRoomController(
         }
     }
 
-    private suspend fun setupRoomWithToken(roomId: String): SFURoom? {
-        val tokenOk = tokenRepository.fetchAndApplyRoomScopedToken(roomId)
+    private suspend fun setupRoomWithToken(
+        roomId: String,
+        forceResetContext: Boolean = false
+    ): SFURoom? {
+        val tokenOk = tokenRepository.fetchAndApplyRoomScopedToken(
+            roomId = roomId,
+            forceResetContext = forceResetContext
+        )
         if (!tokenOk) {
             handleConnectionFailure(AppStrings.ERROR_FETCH_TOKEN)
             return null
@@ -284,12 +316,82 @@ class SkyWayRoomController(
         }
     }
 
-    private fun handleConnectionFailure(errorMsg: String) {
-        listener.onError(errorMsg)
-        triggerAutoReconnect()
+    fun onSdkReconnectStarted() {
+        isSdkInternalReconnecting = true
+        sdkRecoveryWatchdogJob?.cancel()
+        sdkRecoveryWatchdogJob = null
+        if (!isManuallyLeft) {
+            listener.onStatusChanged(SkyWayManager.ConnectionStatus.RECONNECTING, "Menghubungkan ulang...")
+        }
     }
 
-    private fun triggerAutoReconnect() {
+    fun onSdkReconnectSucceeded() {
+        isSdkInternalReconnecting = false
+        lastSdkReconnectSuccessMs = System.currentTimeMillis()
+        sdkRecoveryWatchdogJob?.cancel()
+        sdkRecoveryWatchdogJob = null
+        retryCount = 0
+        if (!isManuallyLeft) {
+            listener.onStatusChanged(SkyWayManager.ConnectionStatus.CONNECTED, "")
+        }
+    }
+
+    fun onContextFatalError() {
+        Log.w(TAG, "[SKYWAY] Context fatal error received -> scheduling full context reset & reconnect")
+        isSdkInternalReconnecting = false
+        sdkRecoveryWatchdogJob?.cancel()
+        sdkRecoveryWatchdogJob = null
+        pendingContextReset = true
+        triggerAutoReconnect(immediateFirstAttempt = true)
+    }
+
+    fun onNetworkAvailable() {
+        scope.launch {
+            reconnectMutex.withLock {
+                if (isManuallyLeft) return@withLock
+                val roomId = lastRoomId ?: return@withLock
+                val nickname = lastNickname ?: return@withLock
+                val photoUrl = lastPhotoUrl.orEmpty()
+
+                if (reconnectJob?.isActive == true) {
+                    Log.i(TAG, "[SKYWAY] Network available -> expediting pending reconnect job")
+                    reconnectJob?.cancel()
+                    reconnectJob = null
+                    executeJoinRoom(roomId, nickname, photoUrl)
+                } else if (currentRoom == null || !SkyWayContext.isSetup || retryCount > MAX_RETRY_ATTEMPTS) {
+                    Log.i(TAG, "[SKYWAY] Network available -> starting fresh room join")
+                    retryCount = 0
+                    if (!SkyWayContext.isSetup) pendingContextReset = true
+                    executeJoinRoom(roomId, nickname, photoUrl)
+                } else if (isSdkInternalReconnecting) {
+                    Log.i(TAG, "[SKYWAY] Network available while SDK is internally reconnecting -> letting SDK finish")
+                } else if (System.currentTimeMillis() - lastSdkReconnectSuccessMs < 5000L) {
+                    Log.i(TAG, "[SKYWAY] SDK already recovered recently -> skipping fallback watchdog")
+                } else {
+                    sdkRecoveryWatchdogJob?.cancel()
+                    val genSnapshot = joinGeneration
+                    sdkRecoveryWatchdogJob = scope.launch {
+                        delay(4000L)
+                        if (!isManuallyLeft && !isSdkInternalReconnecting &&
+                            System.currentTimeMillis() - lastSdkReconnectSuccessMs >= 5000L &&
+                            genSnapshot == joinGeneration
+                        ) {
+                            Log.w(TAG, "[SKYWAY] Fallback watchdog expired -> forcing clean rejoin")
+                            pendingContextReset = true
+                            triggerAutoReconnect(immediateFirstAttempt = true)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun handleConnectionFailure(errorMsg: String) {
+        listener.onError(errorMsg)
+        triggerAutoReconnect(immediateFirstAttempt = false)
+    }
+
+    private fun triggerAutoReconnect(immediateFirstAttempt: Boolean = false) {
         scope.launch {
             reconnectMutex.withLock {
                 if (isManuallyLeft || reconnectJob?.isActive == true) return@withLock
@@ -305,9 +407,13 @@ class SkyWayRoomController(
                 val photoUrl = lastPhotoUrl.orEmpty()
                 val genAtSchedule = joinGeneration
 
-                val exponentialDelay = minOf(INITIAL_BACKOFF_MS * (1.5).pow(currentRetry.toDouble()).toLong(), MAX_BACKOFF_MS)
-                val jitter = Random.nextLong(0, 1000)
-                val totalDelay = exponentialDelay + jitter
+                val totalDelay = if (immediateFirstAttempt && currentRetry == 1) {
+                    300L
+                } else {
+                    val exponentialDelay = minOf(INITIAL_BACKOFF_MS * (1.5).pow(currentRetry.toDouble()).toLong(), MAX_BACKOFF_MS)
+                    val jitter = Random.nextLong(0, 1000)
+                    exponentialDelay + jitter
+                }
 
                 listener.onStatusChanged(SkyWayManager.ConnectionStatus.RECONNECTING, AppStrings.statusReconnecting(currentRetry, MAX_RETRY_ATTEMPTS))
 
@@ -502,7 +608,7 @@ class SkyWayRoomController(
         }
     }
 
-    private suspend fun leaveRoomInternal(isManual: Boolean): SkyWayResult<Unit> =
+    private suspend fun leaveRoomInternal(isManual: Boolean, skipNetworkCalls: Boolean = false): SkyWayResult<Unit> =
         withContext(NonCancellable) {
         if (isManual) isManuallyLeft = true
         var failure: SkyWayError? = null
@@ -521,10 +627,11 @@ class SkyWayRoomController(
         }
 
         val memberToLeave = localMember
+        memberToLeave?.onLeftHandler = null
 
         localPublication?.let { pub ->
             try {
-                memberToLeave?.unpublish(pub)
+                if (!skipNetworkCalls) memberToLeave?.unpublish(pub)
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 val error = classifyError(e)
@@ -559,24 +666,26 @@ class SkyWayRoomController(
                 }
                 executeCleanup("clear onEnabled handler") { sub.publication.onEnabledHandler = null }
                 executeCleanup("clear onDisabled handler") { sub.publication.onDisabledHandler = null }
-                executeCleanup("unsubscribe") { memberToLeave?.unsubscribe(sub.id) }
+                executeCleanup("unsubscribe") { if (!skipNetworkCalls) memberToLeave?.unsubscribe(sub.id) }
             }
         remoteSubscriptions.clear()
         activeRemoteStreamCount.set(0)
         audioLevelChannel.trySend(0f)
 
-        memberToLeave?.let { member ->
-            try {
-                withTimeout(5000L) {
-                    member.leave()
-                }
-            } catch (e: Exception) {
+        if (!skipNetworkCalls) {
+            memberToLeave?.let { member ->
+                try {
+                    withTimeout(3000L) {
+                        member.leave()
+                    }
+                } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 val error = classifyError(e)
                 failure = failure ?: error
                 Log.e(TAG, "Leave failed: ${e.message}", e)
                 FirebaseCrashlytics.getInstance().recordException(e)
-                handleSkyWayFailure("Leave failed", error)
+                    handleSkyWayFailure("Leave failed", error)
+                }
             }
         }
         localMember = null
@@ -646,6 +755,8 @@ class SkyWayRoomController(
 
     suspend fun cleanup() {
         isManuallyLeft = true
+        sdkRecoveryWatchdogJob?.cancel()
+        reconnectJob?.cancel()
         audioLevelAggregationJob.cancel()
         audioLevelChannel.close()
         roomMutex.withLock {
