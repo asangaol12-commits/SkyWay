@@ -271,9 +271,12 @@ class WalkieViewModel(application: Application) : AndroidViewModel(application),
         _uiState.update { it.copy(uploadError = null) }
     }
 
-    private val voiceDataSource: VoiceDataSource = SkyWayManager(application, this) { forceRefresh ->
-        authManager.getIdToken(forceRefresh)
-    }
+    private fun createVoiceDataSource(): VoiceDataSource =
+        SkyWayManager(getApplication(), this) { forceRefresh ->
+            authManager.getIdToken(forceRefresh)
+        }
+
+    private var voiceDataSource: VoiceDataSource = createVoiceDataSource()
 
     private val connectivityManager = application.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
     
@@ -448,8 +451,10 @@ class WalkieViewModel(application: Application) : AndroidViewModel(application),
 
     fun startChatListener() {
         stopChatListener()
+        val targetRoomId = savedRoomId
         chatListener = object : ChildEventListener {
             override fun onChildAdded(snapshot: DataSnapshot, previousChildName: String?) {
+                if (savedRoomId != targetRoomId) return
                 val message = snapshot.getValue(ChatMessage::class.java) ?: return
                 _uiState.update { it.copy(chatMessages = it.chatMessages + message) }
             }
@@ -500,27 +505,37 @@ class WalkieViewModel(application: Application) : AndroidViewModel(application),
 
     fun signInWithGoogle(activityContext: Context, onResult: (Boolean) -> Unit = {}) {
         viewModelScope.launch {
-            val result = authManager.signInWithGoogle(activityContext)
-            _isSignedIn.update { result.isSuccess }
-            if (result.isSuccess) {
-                startProactiveTokenRefresh()
-                _uiState.update { it.copy(nickname = savedNickname, photoUrl = savedPhotoUrl) }
-                syncRemotePhotoUrl()
+            var success = false
+            try {
+                val result = authManager.signInWithGoogle(activityContext)
+                success = result.isSuccess
+                _isSignedIn.update { success }
+                if (success) {
+                    startProactiveTokenRefresh()
+                    _uiState.update { it.copy(nickname = savedNickname, photoUrl = savedPhotoUrl) }
+                    syncRemotePhotoUrl()
+                }
+            } finally {
+                onResult(success)
             }
-            onResult(result.isSuccess)
         }
     }
 
     fun loginAnonymously(onResult: (Boolean) -> Unit = {}) {
         viewModelScope.launch {
-            val result = authManager.signInAnonymously()
-            _isSignedIn.update { result.isSuccess }
-            if (result.isSuccess) {
-                startProactiveTokenRefresh()
-                _uiState.update { it.copy(nickname = savedNickname, photoUrl = savedPhotoUrl) }
-                syncRemotePhotoUrl()
+            var success = false
+            try {
+                val result = authManager.signInAnonymously()
+                success = result.isSuccess
+                _isSignedIn.update { success }
+                if (success) {
+                    startProactiveTokenRefresh()
+                    _uiState.update { it.copy(nickname = savedNickname, photoUrl = savedPhotoUrl) }
+                    syncRemotePhotoUrl()
+                }
+            } finally {
+                onResult(success)
             }
-            onResult(result.isSuccess)
         }
     }
 
@@ -541,8 +556,17 @@ class WalkieViewModel(application: Application) : AndroidViewModel(application),
             stopChatListener()
             pauseProactiveTokenRefresh()
             voiceDataSource.cleanup()
+            voiceDataSource = createVoiceDataSource()
             authManager.signOut()
             _isSignedIn.update { false }
+            _uiState.update {
+                WalkieUiState(
+                    status = SkyWayManager.ConnectionStatus.DISCONNECTED,
+                    roomName = savedRoomId,
+                    nickname = savedNickname,
+                    photoUrl = savedPhotoUrl
+                )
+            }
         }
     }
 
@@ -613,13 +637,17 @@ class WalkieViewModel(application: Application) : AndroidViewModel(application),
                     _uiState.update { it.copy(isPttLocked = true) }
                 }
             } else {
+                val wasTransmittingOrLocked = _uiState.value.isPttLocked ||
+                    _uiState.value.status == SkyWayManager.ConnectionStatus.TRANSMITTING
                 _uiState.update {
                     it.copy(
                         isPttLocked = false,
                         status = if (it.status == SkyWayManager.ConnectionStatus.TRANSMITTING) SkyWayManager.ConnectionStatus.CONNECTED else it.status
                     )
                 }
-                voiceDataSource.setPttSpeaking(false)
+                if (wasTransmittingOrLocked) {
+                    voiceDataSource.setPttSpeaking(false)
+                }
             }
         }
     
@@ -718,13 +746,14 @@ class WalkieViewModel(application: Application) : AndroidViewModel(application),
         pingMonitoringJob?.cancel()
         tokenProactiveRefreshJob?.cancel()
         stopChatListener()
-        super.onCleared()
         try {
             connectivityManager.unregisterNetworkCallback(networkCallback)
         } catch (_: Exception) {}
-        viewModelScope.launch {
-            voiceDataSource.cleanup()
+        val dataSourceToClean = voiceDataSource
+        CoroutineScope(Dispatchers.IO + NonCancellable).launch {
+            dataSourceToClean.cleanup()
         }
+        super.onCleared()
     }
 
     fun onAppPaused() {

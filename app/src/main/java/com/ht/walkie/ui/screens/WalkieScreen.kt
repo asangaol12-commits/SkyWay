@@ -64,7 +64,7 @@ fun WalkieScreen(
     onChatInputChange: (String) -> Unit,
     onSelectPhoto: () -> Unit
 ) {
-    var roomInputText by rememberSaveable { mutableStateOf(uiState.roomName) }
+    var roomInputText by rememberSaveable(uiState.roomName) { mutableStateOf(uiState.roomName) }
     var showNicknameOverlay by rememberSaveable { mutableStateOf(false) }
     var previewUser by remember { mutableStateOf<RoomParticipant?>(null) }
     var showOwnPhotoPreview by remember { mutableStateOf(false) }

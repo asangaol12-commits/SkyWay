@@ -48,6 +48,7 @@ class AudioFocusController(
             }
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+                audioFocusGranted = false
                 listener.onAudioFocusLostTransient()
             }
             AudioManager.AUDIOFOCUS_GAIN -> {

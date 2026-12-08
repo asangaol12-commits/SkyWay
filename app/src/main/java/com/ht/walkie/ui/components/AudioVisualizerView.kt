@@ -6,13 +6,18 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlin.math.sin
 import com.ht.walkie.ui.theme.CyberAccent
 import com.ht.walkie.ui.theme.CyberBg
 import com.ht.walkie.ui.theme.CyberPrimary
@@ -28,8 +33,9 @@ fun AudioVisualizer(
     accentColor: Color = CyberAccent
 ) {
     val smoothedBytesState = remember { mutableStateOf(FloatArray(DEFAULT_WAVE_SIZE)) }
+    val latestAudioLevel by rememberUpdatedState(audioLevel)
 
-    LaunchedEffect(waveform, audioLevel) {
+    LaunchedEffect(waveform) {
         if (waveform.isNotEmpty()) {
             val current = smoothedBytesState.value
             val next = if (current.size != waveform.size) {
@@ -45,19 +51,32 @@ fun AudioVisualizer(
             }
             smoothedBytesState.value = next
         } else {
-            // ✅ perbaikan: smoothing untuk audioLevel
-            val clampedLevel = audioLevel.coerceIn(0f, 1f)
-            val current = smoothedBytesState.value
-            val next = current.copyOf()
-            val intensity = (clampedLevel * 127f).toInt()
-            val target = FloatArray(next.size) { 
-                if (it % 2 == 0) intensity * 0.8f else -intensity * 0.8f 
+            var phase = 0.0
+            while (isActive) {
+                val clampedLevel = latestAudioLevel.coerceIn(0f, 1f)
+                val current = smoothedBytesState.value
+                val next = current.copyOf()
+                val amplitude = clampedLevel * 110f
+                val smoothingFactor = 0.45f
+                for (i in next.indices) {
+                    val targetVal = if (clampedLevel > 0.01f) {
+                        (sin(phase + i * 0.35) * amplitude).toFloat()
+                    } else {
+                        0f
+                    }
+                    next[i] += smoothingFactor * (targetVal - next[i])
+                }
+                smoothedBytesState.value = next
+                if (clampedLevel <= 0.01f && next.all { kotlin.math.abs(it) < 0.5f }) {
+                    // Diam hemat CPU saat hening, tunggu hingga audioLevel naik lagi
+                    while (isActive && latestAudioLevel.coerceIn(0f, 1f) <= 0.01f) {
+                        delay(50L)
+                    }
+                    continue
+                }
+                phase += 0.35
+                delay(16L)
             }
-            val smoothingFactor = 0.75f
-            for (i in next.indices) {
-                next[i] += smoothingFactor * (target[i] - next[i])
-            }
-            smoothedBytesState.value = next
         }
     }
 

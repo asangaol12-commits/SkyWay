@@ -112,7 +112,7 @@ class AudioCaptureManager(
                         val minBufferSize = AudioRecord.getMinBufferSize(AUDIO_SAMPLE_RATE, channelConfig, audioFormat)
                         val bufferSizeInBytes = maxOf(minBufferSize, MIC_BUFFER_SIZE_SAMPLES * 2)
                         record = AudioRecord(
-                            MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+                            MediaRecorder.AudioSource.VOICE_RECOGNITION,
                             AUDIO_SAMPLE_RATE,
                             channelConfig,
                             audioFormat,
@@ -225,7 +225,24 @@ class AudioCaptureManager(
         }
     }
 
-    fun startSyntheticVisualizerLoop() {
+    suspend fun release() {
+        micRecordMutex.withLock {
+            recordingJob?.cancelAndJoin()
+            recordingJob = null
+            isRecording = false
+            runCatching {
+                if (audioRecord?.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
+                    audioRecord?.stop()
+                }
+                audioRecord?.release()
+            }
+            audioRecord = null
+            waveformChannel.close()
+        }
+    }
+
+    private fun startSyntheticVisualizerLoop() {
+        recordingJob?.cancel()
         recordingJob = scope.launch(Dispatchers.Default) {
             isRecording = true
             try {

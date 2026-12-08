@@ -9,6 +9,9 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -63,6 +66,7 @@ class SkyWayManager(
     @Volatile private var isCleanedUp = false
 
     private val pttMutex = Mutex()
+    private val desiredPttState = MutableStateFlow(false)
     private var lastRoomId: String? = null
     private var lastUserId: String? = null
     private var lastNickname: String? = null
@@ -88,6 +92,7 @@ class SkyWayManager(
                         Log.d(TAG, "onAudioFocusLost acquired pttMutex at ${System.currentTimeMillis()}")
                         pausedByTransientFocusLoss = false
                         isPttHeld = false
+                        desiredPttState.value = false
                         receivingIntentActive = false
                         if (!isCleanedUp) {
                             audioCaptureManager.stopAudioRecording()
@@ -180,9 +185,8 @@ class SkyWayManager(
 
             override fun onRemoteStreamStopped() {
                 receivingIntentActive = false
-                if (!isCleanedUp) {
+                if (!isCleanedUp && !isPttHeld) {
                     scope.launch { audioCaptureManager.stopAudioRecording() }
-                    // Keep audio focus warm — PTT down berikutnya langsung tanpa re-request
                     listener.onVisualizerActive(false)
                 }
             }
@@ -191,6 +195,36 @@ class SkyWayManager(
                 if (!isCleanedUp) listener.onAudioLevelUpdated(level)
             }
         }, scope)
+
+        scope.launch {
+            desiredPttState.drop(1).collectLatest { speaking ->
+                Log.d(TAG, "setPttSpeaking requesting pttMutex at ${System.currentTimeMillis()}")
+                pttMutex.withLock {
+                    Log.d(TAG, "setPttSpeaking acquired pttMutex at ${System.currentTimeMillis()}")
+                    if (isCleanedUp) return@withLock
+                    if (speaking) {
+                        val focusGranted = audioFocusController.requestAudioSpecificFocus()
+                        if (!focusGranted) {
+                            listener.onError(AppStrings.ERROR_AUDIO_FOCUS_DENIED)
+                            isPttHeld = false
+                            desiredPttState.value = false
+                            if (!receivingIntentActive) {
+                                listener.onStatusChanged(ConnectionStatus.CONNECTED, "")
+                            }
+                            return@withLock
+                        }
+                        roomController.setLocalPublicationEnabled(true)
+                        audioCaptureManager.startMicAudioRecording()
+                    } else {
+                        audioCaptureManager.stopAudioRecording()
+                        roomController.setLocalPublicationEnabled(false)
+                        if (!receivingIntentActive) {
+                            listener.onVisualizerActive(false)
+                        }
+                    }
+                }
+            }
+        }
 
         tokenRepository.setTokenRefreshHandler {
             val roomId = lastRoomId ?: return@setTokenRefreshHandler
@@ -242,27 +276,7 @@ class SkyWayManager(
         if (isPttHeld == speaking) return
         if (isCleanedUp) return
         isPttHeld = speaking
-        scope.launch {
-            Log.d(TAG, "setPttSpeaking requesting pttMutex at ${System.currentTimeMillis()}")
-            pttMutex.withLock {
-                Log.d(TAG, "setPttSpeaking acquired pttMutex at ${System.currentTimeMillis()}")
-                if (speaking) {
-                    val focusGranted = audioFocusController.requestAudioSpecificFocus()
-                    if (!focusGranted) {
-                        listener.onError(AppStrings.ERROR_AUDIO_FOCUS_DENIED)
-                        isPttHeld = false
-                        return@withLock
-                    }
-                    roomController.setLocalPublicationEnabled(true)
-                    audioCaptureManager.startMicAudioRecording()
-                } else {
-                    audioCaptureManager.stopAudioRecording()
-                    roomController.setLocalPublicationEnabled(false)
-                    // Keep audio focus warm — PTT down berikutnya langsung tanpa re-request
-                    listener.onVisualizerActive(false)
-                }
-            }
-        }
+        desiredPttState.value = speaking
     }
 
     fun onAppPaused() {
@@ -289,8 +303,9 @@ class SkyWayManager(
         isInitialized = false
     
         withContext(Dispatchers.IO) {
-            audioCaptureManager.stopAudioRecording()
+            audioCaptureManager.release()
             roomController.cleanup()
+            audioFocusController.cleanup()
             // SkyWayContext.dispose() // Dinonaktifkan untuk mencegah pemutusan koneksi global
         }
     

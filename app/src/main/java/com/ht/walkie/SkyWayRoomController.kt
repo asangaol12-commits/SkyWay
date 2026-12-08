@@ -109,9 +109,14 @@ class SkyWayRoomController(
         capacity = 1,
         onBufferOverflow = BufferOverflow.DROP_OLDEST
     )
+    private var lastSentAudioLevel = -1f
     private val audioLevelAggregationJob = scope.launch {
         while (isActive) {
-            audioLevelChannel.trySend(audioLevelMap.values.maxOrNull() ?: 0f)
+            val level = audioLevelMap.values.maxOrNull() ?: 0f
+            if (level != lastSentAudioLevel) {
+                lastSentAudioLevel = level
+                audioLevelChannel.trySend(level)
+            }
             delay(AUDIO_LEVEL_UPDATE_INTERVAL_MS)
         }
     }
@@ -349,21 +354,26 @@ class SkyWayRoomController(
             pub.publisher?.metadata
         ).name
 
+        val streamActiveFlag = java.util.concurrent.atomic.AtomicBoolean(false)
         pub.onEnabledHandler = {
-            scope.launch {
-                startAudioLevelMonitoring(pub.id)
-                notifyStreamStarted(speakerName)
+            if (streamActiveFlag.compareAndSet(false, true)) {
+                scope.launch {
+                    startAudioLevelMonitoring(pub.id)
+                    notifyStreamStarted(speakerName)
+                }
             }
         }
 
         pub.onDisabledHandler = {
-            scope.launch {
-                stopAudioLevelMonitoring(pub.id)
-                notifyStreamStopped()
+            if (streamActiveFlag.compareAndSet(true, false)) {
+                scope.launch {
+                    stopAudioLevelMonitoring(pub.id)
+                    notifyStreamStopped()
+                }
             }
         }
 
-        if (pub.state == Publication.State.ENABLED) {
+        if (pub.state == Publication.State.ENABLED && streamActiveFlag.compareAndSet(false, true)) {
             scope.launch {
                 startAudioLevelMonitoring(pub.id)
                 notifyStreamStarted(speakerName)
@@ -380,7 +390,10 @@ class SkyWayRoomController(
     }
 
     private fun notifyStreamStopped() {
-        if (activeRemoteStreamCount.decrementAndGet() == 0) {
+        val remaining = activeRemoteStreamCount.updateAndGet { current ->
+            if (current > 0) current - 1 else 0
+        }
+        if (remaining == 0) {
             listener.onRemoteStreamStopped()
             listener.onStatusChanged(SkyWayManager.ConnectionStatus.CONNECTED, "")
         }
@@ -489,6 +502,7 @@ class SkyWayRoomController(
         }
         localPublication = null
         localAudioStream = null
+        runCatching { AudioSource.stop() }
 
         suspend fun executeCleanup(operation: String, action: suspend () -> Unit) {
                 try {
@@ -514,6 +528,8 @@ class SkyWayRoomController(
                 executeCleanup("unsubscribe") { memberToLeave?.unsubscribe(sub.id) }
             }
         remoteSubscriptions.clear()
+        activeRemoteStreamCount.set(0)
+        audioLevelChannel.trySend(0f)
 
         memberToLeave?.let { member ->
             try {
@@ -596,6 +612,8 @@ class SkyWayRoomController(
 
     suspend fun cleanup() {
         isManuallyLeft = true
+        audioLevelAggregationJob.cancel()
+        audioLevelChannel.close()
         roomMutex.withLock {
             leaveRoomInternal(isManual = true)
         }
