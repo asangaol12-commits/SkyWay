@@ -80,7 +80,14 @@ class AuthManager(private val context: Context) {
     }
 
     suspend fun getIdToken(forceRefresh: Boolean = false): String? {
-        return auth.currentUser?.getIdToken(forceRefresh)?.await()?.token
+        return try {
+            auth.currentUser?.getIdToken(forceRefresh)?.await()?.token
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "getIdToken failed (offline or network error): ${e.message}")
+            null
+        }
     }
 
     suspend fun signInAnonymously(): Result<FirebaseUser> {
