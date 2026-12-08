@@ -257,7 +257,6 @@ class SkyWayRoomController(
     }
 
     private suspend fun publishLocalAudioStream(member: LocalSFURoomMember): RoomPublication? {
-        withContext(Dispatchers.IO) { AudioSource.start() }
         val audioStream = AudioSource.createStream()
         localAudioStream = audioStream
         localPublication = withContext(Dispatchers.IO + NonCancellable) {
@@ -463,7 +462,13 @@ class SkyWayRoomController(
     suspend fun setLocalPublicationEnabled(enabled: Boolean) {
         withContext(Dispatchers.IO) {
             runCatching {
-                if (enabled) localPublication?.enable() else localPublication?.disable()
+                if (enabled) {
+                    AudioSource.start()
+                    localPublication?.enable()
+                } else {
+                    localPublication?.disable()
+                    AudioSource.stop()
+                }
             }
         }
     }
