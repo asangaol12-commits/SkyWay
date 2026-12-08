@@ -707,6 +707,17 @@ class WalkieViewModel(application: Application) : AndroidViewModel(application),
             }
         }
 
+    override fun onPttForceStopped() {
+        _uiState.update {
+            it.copy(
+                isPttLocked = false,
+                status = if (it.status == SkyWayManager.ConnectionStatus.TRANSMITTING ||
+                    it.status == SkyWayManager.ConnectionStatus.ERROR
+                ) SkyWayManager.ConnectionStatus.CONNECTED else it.status
+            )
+        }
+    }
+
     override fun onRoomJoined(roomId: String) {
         _uiState.update {
             it.copy(

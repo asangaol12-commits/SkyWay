@@ -15,6 +15,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.ht.walkie.ui.screens.WalkieScreen
 import com.ht.walkie.ui.theme.WalkieTheme
 import android.net.Uri
+import android.content.Intent
+import android.os.Build
 
 class MainActivity : ComponentActivity() {
 
@@ -39,10 +41,14 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                val micPermissionLauncher = rememberLauncherForActivityResult(
-                    contract = ActivityResultContracts.RequestPermission()
-                ) { isGranted ->
-                    if (isGranted) {
+                val permissionsLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.RequestMultiplePermissions()
+                ) { _ ->
+                    val micGranted = ContextCompat.checkSelfPermission(
+                        this@MainActivity, Manifest.permission.RECORD_AUDIO
+                    ) == PackageManager.PERMISSION_GRANTED
+                    if (micGranted) {
+                        startWalkieService()
                         viewModel.initSkyWay()
                     } else {
                         Toast.makeText(this, AppStrings.ERROR_MIC_PERMISSION, Toast.LENGTH_LONG).show()
@@ -63,14 +69,14 @@ class MainActivity : ComponentActivity() {
 
                 LaunchedEffect(isSignedIn) {
                     if (isSignedIn) {
-                        if (ContextCompat.checkSelfPermission(
-                                this@MainActivity,
-                                Manifest.permission.RECORD_AUDIO
-                            ) == PackageManager.PERMISSION_GRANTED
-                        ) {
+                        val missing = requiredPermissions().filter {
+                            ContextCompat.checkSelfPermission(this@MainActivity, it) != PackageManager.PERMISSION_GRANTED
+                        }
+                        if (missing.isEmpty()) {
+                            startWalkieService()
                             viewModel.initSkyWay()
                         } else {
-                            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                            permissionsLauncher.launch(missing.toTypedArray())
                         }
                     }
                 }
@@ -123,6 +129,26 @@ class MainActivity : ComponentActivity() {
                 )
             }
         }
+    }
+
+    private fun requiredPermissions(): List<String> = buildList {
+        add(Manifest.permission.RECORD_AUDIO)
+        // Dibutuhkan untuk routing headset Bluetooth (SCO/LE Audio) di Android 12+.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) add(Manifest.permission.BLUETOOTH_CONNECT)
+        // Agar notifikasi foreground service terlihat di Android 13+.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) add(Manifest.permission.POST_NOTIFICATIONS)
+    }
+
+    // [#7] Tanpa foreground service bertipe microphone, mic dibungkam di background (Android 11+).
+    private fun startWalkieService() {
+        runCatching {
+            ContextCompat.startForegroundService(this, Intent(this, WalkieAudioService::class.java))
+        }
+    }
+
+    override fun onDestroy() {
+        if (isFinishing) stopService(Intent(this, WalkieAudioService::class.java))
+        super.onDestroy()
     }
 
     override fun onPause() {

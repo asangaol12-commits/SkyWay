@@ -3,6 +3,7 @@ package com.ht.walkie
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
+import android.media.AudioDeviceInfo
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioRecord
@@ -123,8 +124,9 @@ class AudioCaptureManager(
 
                     if (record.state == AudioRecord.STATE_INITIALIZED) {
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                            val commDevice = audioManager?.communicationDevice
-                            runCatching { record.setPreferredDevice(commDevice) }
+                            // [#11] setPreferredDevice butuh perangkat INPUT; communicationDevice adalah OUTPUT.
+                            val inputDevice = audioManager?.communicationDevice?.let { findMatchingInputDevice(it) }
+                            runCatching { record.setPreferredDevice(inputDevice) }
                                 .onFailure { Log.w(TAG, "setPreferredDevice failed: ${it.message}") }
                         }
                         try {
@@ -239,6 +241,17 @@ class AudioCaptureManager(
             audioRecord = null
             waveformChannel.close()
         }
+    }
+
+    private fun findMatchingInputDevice(output: AudioDeviceInfo): AudioDeviceInfo? {
+        val inputs = audioManager?.getDevices(AudioManager.GET_DEVICES_INPUTS) ?: return null
+        if (output.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER ||
+            output.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE
+        ) {
+            return inputs.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_MIC }
+        }
+        return inputs.firstOrNull { it.type == output.type && (output.address.isBlank() || it.address == output.address) }
+            ?: inputs.firstOrNull { it.type == output.type }
     }
 
     private fun startSyntheticVisualizerLoop() {

@@ -5,6 +5,8 @@ import android.util.Log
 import com.ntt.skyway.core.SkyWayContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelChildren
@@ -24,6 +26,9 @@ class SkyWayManager(
 
     companion object {
         private const val TAG = "SkyWayManager"
+        // Jeda sebelum focus/routing dilepas saat idle. Besar = giliran bicara cepat tanpa re-setup SCO,
+        // kecil = musik app lain cepat lanjut. Sesuaikan.
+        private const val IDLE_RELEASE_DELAY_MS = 3000L
         private val SKYWAY_NAME_ALLOWED_REGEX = Regex("[^.A-Za-z0-9%*_-]")
 
         fun sanitizeSkyWayName(raw: String): String {
@@ -44,6 +49,8 @@ class SkyWayManager(
         fun onVisualizerActive(active: Boolean)
         fun onError(error: String)
         fun onAudioLevelUpdated(level: Float)
+        /** Pipeline PTT dihentikan dari sisi audio (focus hilang/ditolak); UI harus lepas state TRANSMITTING/lock. */
+        fun onPttForceStopped() {}
     }
 
     enum class ConnectionStatus {
@@ -66,6 +73,7 @@ class SkyWayManager(
     @Volatile private var isCleanedUp = false
 
     private val pttMutex = Mutex()
+    private var idleReleaseJob: Job? = null
     private val desiredPttState = MutableStateFlow(false)
     private var lastRoomId: String? = null
     private var lastUserId: String? = null
@@ -87,19 +95,23 @@ class SkyWayManager(
         audioFocusController = AudioFocusController(appContext, object : AudioFocusController.AudioFocusListener {
             override fun onAudioFocusLost() {
                 scope.launch {
-                    Log.d(TAG, "onAudioFocusLost requesting pttMutex at ${System.currentTimeMillis()}")
                     pttMutex.withLock {
-                        Log.d(TAG, "onAudioFocusLost acquired pttMutex at ${System.currentTimeMillis()}")
                         pausedByTransientFocusLoss = false
+                        val wasTransmitting = isPttHeld
                         isPttHeld = false
                         desiredPttState.value = false
-                        receivingIntentActive = false
                         if (!isCleanedUp) {
                             audioCaptureManager.stopAudioRecording()
                             roomController.setLocalPublicationEnabled(false)
-                            listener.onVisualizerActive(false)
-                            listener.onStatusChanged(ConnectionStatus.CONNECTED, "")
-                            audioFocusController.resetAudioRoutingFully()
+                            if (!receivingIntentActive) {
+                                // Tidak ada suara masuk: aman kembali ke mode normal.
+                                listener.onVisualizerActive(false)
+                                audioFocusController.resetAudioRoutingFully()
+                            }
+                            // Jika stream masuk masih berjalan, JANGAN reset rute di tengah kalimat [#8];
+                            // rute dilepas oleh idle-release setelah stream selesai.
+                            if (wasTransmitting) listener.onPttForceStopped()
+                            else if (!receivingIntentActive) listener.onStatusChanged(ConnectionStatus.CONNECTED, "")
                         }
                     }
                 }
@@ -130,7 +142,6 @@ class SkyWayManager(
                         Log.d(TAG, "onAudioFocusGain acquired pttMutex at ${System.currentTimeMillis()}")
                         if (pausedByTransientFocusLoss) {
                             pausedByTransientFocusLoss = false
-                            audioFocusController.setShouldManageDevice(true)
                             if (isCleanedUp) return@withLock
                     
                             if (lastRoomId != null && !isManuallyLeft) {
@@ -169,13 +180,15 @@ class SkyWayManager(
 
             override fun onRemoteStreamStarted() {
                 receivingIntentActive = true
+                cancelIdleRelease()
                 if (!isCleanedUp) {
                     scope.launch {
                         Log.d(TAG, "onRemoteStreamStarted requesting pttMutex at ${System.currentTimeMillis()}")
                         pttMutex.withLock {
                             Log.d(TAG, "onRemoteStreamStarted acquired pttMutex at ${System.currentTimeMillis()}")
                             if (!isCleanedUp) {
-                                audioFocusController.requestAudioSpecificFocus()
+                                // [#9] userInitiated=false: tidak merebut focus dari panggilan/VoIP lain.
+                                audioFocusController.requestAudioSpecificFocus(userInitiated = false)
                                 if (!isCleanedUp) listener.onVisualizerActive(true)
                             }
                         }
@@ -188,6 +201,7 @@ class SkyWayManager(
                 if (!isCleanedUp && !isPttHeld) {
                     scope.launch { audioCaptureManager.stopAudioRecording() }
                     listener.onVisualizerActive(false)
+                    scheduleIdleRelease()
                 }
             }
 
@@ -203,14 +217,13 @@ class SkyWayManager(
                     Log.d(TAG, "setPttSpeaking acquired pttMutex at ${System.currentTimeMillis()}")
                     if (isCleanedUp) return@withLock
                     if (speaking) {
-                        val focusGranted = audioFocusController.requestAudioSpecificFocus()
+                        cancelIdleRelease()
+                        val focusGranted = audioFocusController.requestAudioSpecificFocus(userInitiated = true)
                         if (!focusGranted) {
                             listener.onError(AppStrings.ERROR_AUDIO_FOCUS_DENIED)
                             isPttHeld = false
                             desiredPttState.value = false
-                            if (!receivingIntentActive) {
-                                listener.onStatusChanged(ConnectionStatus.CONNECTED, "")
-                            }
+                            listener.onPttForceStopped()
                             return@withLock
                         }
                         roomController.setLocalPublicationEnabled(true)
@@ -220,6 +233,7 @@ class SkyWayManager(
                         roomController.setLocalPublicationEnabled(false)
                         if (!receivingIntentActive) {
                             listener.onVisualizerActive(false)
+                            scheduleIdleRelease()
                         }
                     }
                 }
@@ -276,13 +290,33 @@ class SkyWayManager(
         if (isPttHeld == speaking) return
         if (isCleanedUp) return
         isPttHeld = speaking
+        if (speaking) cancelIdleRelease()
         desiredPttState.value = speaking
+    }
+
+    // [#1] Lepas focus + routing setelah idle supaya musik/app lain bisa lanjut dan SCO tidak terus terbuka.
+    private fun scheduleIdleRelease() {
+        idleReleaseJob?.cancel()
+        idleReleaseJob = scope.launch {
+            delay(IDLE_RELEASE_DELAY_MS)
+            pttMutex.withLock {
+                if (!isCleanedUp && !isPttHeld && !receivingIntentActive && !pausedByTransientFocusLoss) {
+                    audioFocusController.releaseAudioSession()
+                }
+            }
+        }
+    }
+
+    private fun cancelIdleRelease() {
+        idleReleaseJob?.cancel()
+        idleReleaseJob = null
     }
 
     fun onAppPaused() {
         audioFocusController.pauseMonitoring()
         if (!isPttHeld && !receivingIntentActive) {
-            audioFocusController.resetAudioRoutingFully()
+            cancelIdleRelease()
+            audioFocusController.releaseAudioSession() // abandon focus + reset rute
         }
     }
     
@@ -301,6 +335,7 @@ class SkyWayManager(
         isCleanedUp = true
         isManuallyLeft = true
         isInitialized = false
+        cancelIdleRelease()
     
         withContext(Dispatchers.IO) {
             audioCaptureManager.release()
