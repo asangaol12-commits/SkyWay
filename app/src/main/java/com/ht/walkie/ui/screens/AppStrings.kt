@@ -37,10 +37,10 @@ object AppStrings {
     const val PHOTO_DESC = "Profile photo"
 
     // Overlay Sign-In
-    const val OVERLAY_TITLE = "Sigin With Google..."
-    const val SIGN_IN_BUTTON_LABEL = "Sign in with Google"
-    const val SIGN_IN_BUTTON_LOADING = "Signing in..."
-    const val ANONYMOUS_SIGN_IN_BUTTON_LABEL = "Login Anonim"
+    const val OVERLAY_TITLE = "Masuk ke Walkie"
+    const val SIGN_IN_BUTTON_LABEL = "Masuk dengan Google"
+    const val SIGN_IN_BUTTON_LOADING = "Menghubungkan akun..."
+    const val ANONYMOUS_SIGN_IN_BUTTON_LABEL = "Masuk sebagai Tamu (Anonim)"
 
     // Overlay Ubah Nama
     const val OVERLAY_NICKNAME_TITLE = "Ubah Nama Panggilan"

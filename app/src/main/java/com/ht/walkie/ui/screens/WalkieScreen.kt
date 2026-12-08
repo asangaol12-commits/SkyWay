@@ -2,6 +2,10 @@ package com.ht.walkie.ui.screens
 
 import android.view.HapticFeedbackConstants
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.background
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -37,7 +41,7 @@ import com.ht.walkie.ui.theme.*
 import coil.compose.AsyncImage
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Send
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.material.icons.filled.Close
@@ -78,6 +82,8 @@ fun WalkieScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .systemBarsPadding()
+                .imePadding()
                 .padding(12.dp)
         ) {
            // ===== HEADER CARD =====
@@ -126,13 +132,17 @@ fun WalkieScreen(
                                     fontWeight = FontWeight.Medium,
                                     maxLines = 1
                                 )
-                                TextButton(
-                                    onClick = { showNicknameOverlay = true },
-                                    modifier = Modifier.height(20.dp),
-                                    contentPadding = PaddingValues(horizontal = 4.dp)
-                                ) {
-                                    Text(AppStrings.BUTTON_CHANGE, color = CyberPrimary, fontSize = 11.sp)
-                                }
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "[${AppStrings.BUTTON_CHANGE}]",
+                                    color = CyberPrimary,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .clickable { showNicknameOverlay = true }
+                                        .padding(horizontal = 4.dp, vertical = 2.dp)
+                                )
                             }
                         }
                     }
@@ -205,11 +215,10 @@ fun WalkieScreen(
                     )
 
                     // Pemisah vertikal
-                    HorizontalDivider(
-                        color = CyberDim,
-                        modifier = Modifier
-                            .width(1.dp)
-                            .padding(horizontal = 8.dp)
+                    VerticalDivider(
+                        color = CyberDim.copy(alpha = 0.5f),
+                        thickness = 1.dp,
+                        modifier = Modifier.padding(horizontal = 8.dp)
                     )
 
                     ChatPanel(
@@ -277,10 +286,14 @@ fun WalkieScreen(
         }
 
         // Overlay Sign-In
-        AnimatedVisibility(visible = !isSignedIn) {
+        AnimatedVisibility(
+            visible = !isSignedIn,
+            enter = fadeIn(),
+            exit = fadeOut()
+        ) {
             SignInOverlay(
-                onSignInClick = onSignInClick, 
-                onAnonymousSignInClick = onAnonymousSignInClick, 
+                onSignInClick = onSignInClick,
+                onAnonymousSignInClick = onAnonymousSignInClick,
                 isLoading = isSigningIn
             )
         }
@@ -626,29 +639,52 @@ private fun PttButton(
 
 @Composable
 private fun SignInOverlay(onSignInClick: () -> Unit, onAnonymousSignInClick: () -> Unit, isLoading: Boolean) {
+    val interactionSource = remember { MutableInteractionSource() }
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.85f)),
+            .background(CyberBg.copy(alpha = 0.94f))
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = {}
+            )
+            .systemBarsPadding()
+            .padding(horizontal = 24.dp),
         contentAlignment = Alignment.Center
     ) {
         Card(
             modifier = Modifier
-                .padding(32.dp)
                 .fillMaxWidth()
+                .widthIn(max = 400.dp)
                 .hyprlandBorder(cornerRadius = 20.dp),
             shape = RoundedCornerShape(20.dp),
             colors = CardDefaults.cardColors(containerColor = CyberSurface)
         ) {
             Column(
-                modifier = Modifier.padding(24.dp),
+                modifier = Modifier.padding(horizontal = 24.dp, vertical = 28.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Text(
+                    text = "WALKIE // PTT",
+                    color = CyberAccent,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 2.sp
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
                     text = AppStrings.OVERLAY_TITLE,
                     color = CyberPrimary,
-                    fontSize = 20.sp,
+                    fontSize = 22.sp,
                     fontWeight = FontWeight.Bold,
+                    textAlign = TextAlign.Center
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = "Pilih metode masuk untuk bergabung ke saluran suara",
+                    color = CyberTextSecondary,
+                    fontSize = 13.sp,
                     textAlign = TextAlign.Center
                 )
                 Spacer(modifier = Modifier.height(24.dp))
@@ -657,23 +693,48 @@ private fun SignInOverlay(onSignInClick: () -> Unit, onAnonymousSignInClick: () 
                     enabled = !isLoading,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(56.dp),
-                    shape = RoundedCornerShape(16.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = CyberAccent)
+                        .height(52.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = CyberPrimary,
+                        contentColor = CyberBg,
+                        disabledContainerColor = CyberPrimary.copy(alpha = 0.4f),
+                        disabledContentColor = CyberBg.copy(alpha = 0.7f)
+                    )
                 ) {
-                    Text(text = if (isLoading) AppStrings.SIGN_IN_BUTTON_LOADING else AppStrings.SIGN_IN_BUTTON_LABEL)
+                    if (isLoading) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(20.dp),
+                            color = CyberBg,
+                            strokeWidth = 2.5.dp
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                    }
+                    Text(
+                        text = if (isLoading) AppStrings.SIGN_IN_BUTTON_LOADING else AppStrings.SIGN_IN_BUTTON_LABEL,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold
+                    )
                 }
-                Spacer(modifier = Modifier.height(16.dp))
-                Button(
+                Spacer(modifier = Modifier.height(12.dp))
+                OutlinedButton(
                     onClick = onAnonymousSignInClick,
                     enabled = !isLoading,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(56.dp),
-                    shape = RoundedCornerShape(16.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = CyberDim)
+                        .height(52.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, CyberAccent),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        contentColor = CyberTextPrimary,
+                        disabledContentColor = CyberTextSecondary
+                    )
                 ) {
-                    Text(text = AppStrings.ANONYMOUS_SIGN_IN_BUTTON_LABEL)
+                    Text(
+                        text = AppStrings.ANONYMOUS_SIGN_IN_BUTTON_LABEL,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
                 }
             }
         }

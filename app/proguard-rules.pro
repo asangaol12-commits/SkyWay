@@ -12,3 +12,7 @@
     public static int d(...);
     public static int i(...);
 }
+
+# Google Credential Manager & Google ID
+-keep class androidx.credentials.** { *; }
+-keep class com.google.android.libraries.identity.googleid.** { *; }

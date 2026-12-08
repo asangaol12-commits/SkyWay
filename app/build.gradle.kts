@@ -38,8 +38,11 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            // TODO: Replace with the real release signing config before publishing.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = if (project.hasProperty("android.injected.signing.store.file")) {
+                null
+            } else {
+                signingConfigs.getByName("debug")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
