@@ -1,22 +1,25 @@
 import java.io.FileInputStream
 import java.util.Properties
 
-// Mebaca nilai dari file local.properties di root project
-val localProperties = Properties()
-val localPropertiesFile = rootProject.file("local.properties")
-if (localPropertiesFile.exists()) {
-    localProperties.load(FileInputStream(localPropertiesFile))
-}
-
-val workerUrl = localProperties.getProperty("WORKER_URL") ?: ""
-val webClientId = localProperties.getProperty("WEB_CLIENT_ID") ?: ""
-
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("com.google.gms.google-services")
     id("com.google.firebase.crashlytics")
 }
+
+// Membaca nilai dari file local.properties di root project
+val localProperties = Properties()
+val localPropertiesFile = rootProject.file("local.properties")
+if (localPropertiesFile.exists()) {
+    FileInputStream(localPropertiesFile).use { localProperties.load(it) }
+}
+
+val workerUrl = localProperties.getProperty("WORKER_URL") ?: ""
+val webClientId = localProperties.getProperty("WEB_CLIENT_ID") ?: ""
+val releaseStorePassword = localProperties.getProperty("RELEASE_STORE_PASSWORD")
+val defaultKeystore = "${System.getenv("HOME")}/android-keystore/release-key.jks"
+val releaseStoreFile = file(localProperties.getProperty("RELEASE_STORE_FILE") ?: defaultKeystore)
 
 android {
     namespace = "com.ht.walkie"
@@ -34,14 +37,23 @@ android {
         buildConfigField("String", "WEB_CLIENT_ID", "\"$webClientId\"")
     }
 
+    signingConfigs {
+        if (!releaseStorePassword.isNullOrBlank() && releaseStoreFile.exists()) {
+            create("release") {
+                storeFile = releaseStoreFile
+                storePassword = releaseStorePassword
+                keyAlias = localProperties.getProperty("RELEASE_KEY_ALIAS")
+                keyPassword = localProperties.getProperty("RELEASE_KEY_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            signingConfig = if (project.hasProperty("android.injected.signing.store.file")) {
-                null
-            } else {
-                signingConfigs.getByName("debug")
+            if (signingConfigs.findByName("release") != null) {
+                signingConfig = signingConfigs.getByName("release")
             }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
@@ -49,6 +61,7 @@ android {
             )
         }
     }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
