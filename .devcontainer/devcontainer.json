@@ -7,5 +7,5 @@
       "buildTools": "34.0.0"
     }
   },
-  "postCreateCommand": "mkdir -p ~/android-keystore && [ -n \"$RELEASE_KEYSTORE_BASE64\" ] && echo \"$RELEASE_KEYSTORE_BASE64\" | base64 -d > ~/android-keystore/release-key.jks; printf 'WORKER_URL=%s\nWEB_CLIENT_ID=%s\nRELEASE_STORE_PASSWORD=%s\nRELEASE_KEY_ALIAS=%s\nRELEASE_KEY_PASSWORD=%s\n' \"$WORKER_URL\" \"$WEB_CLIENT_ID\" \"$RELEASE_STORE_PASSWORD\" \"$RELEASE_KEY_ALIAS\" \"$RELEASE_KEY_PASSWORD\" > local.properties"
+  "postCreateCommand": "mkdir -p ~/android-keystore && [ -n \"$RELEASE_KEYSTORE_BASE64\" ] && echo \"$RELEASE_KEYSTORE_BASE64\" | base64 -d > ~/android-keystore/release-key.jks; [ -n \"$GOOGLE_SERVICES_JSON_BASE64\" ] && echo \"$GOOGLE_SERVICES_JSON_BASE64\" | base64 -d > app/google-services.json; printf 'WORKER_URL=%s\nWEB_CLIENT_ID=%s\nRELEASE_STORE_PASSWORD=%s\nRELEASE_KEY_ALIAS=%s\nRELEASE_KEY_PASSWORD=%s\n' \"$WORKER_URL\" \"$WEB_CLIENT_ID\" \"$RELEASE_STORE_PASSWORD\" \"$RELEASE_KEY_ALIAS\" \"$RELEASE_KEY_PASSWORD\" > local.properties"
 }
