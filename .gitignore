@@ -13,3 +13,4 @@ node_modules/
 *.keystore
 .env
 app/google-services.json
+sync-secrets.sh
